@@ -34,7 +34,7 @@ from typing import (
     overload,
 )
 from contextlib import suppress, contextmanager, asynccontextmanager
-from typing_extensions import Unpack, Literal, override, get_origin
+from typing_extensions import Unpack, Literal, Annotated, override, get_origin
 
 import anyio
 import httpx2
@@ -112,6 +112,17 @@ from ._exceptions import (
 from ._utils._json import openapi_dumps
 from ._utils._logs import get_http_method_for_logging
 from ._legacy_response import LegacyAPIResponse
+from .types.responses.response_stream_event import ResponseStreamEvent
+
+
+@lru_cache(maxsize=1)
+def _response_stream_event_adapter() -> pydantic.TypeAdapter[Any] | None:
+    try:
+        return pydantic.TypeAdapter(Annotated[ResponseStreamEvent, pydantic.Field(discriminator="type")])
+    except (TypeError, pydantic.PydanticUserError):
+        # A new event union without unique discriminator values can use the usual parser.
+        return None
+
 
 log: logging.Logger = logging.getLogger(__name__)
 log.addFilter(SensitiveHeadersFilter())
@@ -927,6 +938,12 @@ class BaseClient(Generic[_HttpxClientT, _DefaultStreamT]):
                         object.__setattr__(validated, "object", data["object"])
                         return cast(ResponseT, validated)
                 return validate_type(type_=cast_to, value=data)
+
+            if not PYDANTIC_V1 and cast_to is ResponseStreamEvent:
+                adapter = _response_stream_event_adapter()
+                if adapter is not None:
+                    with suppress(pydantic.ValidationError):
+                        return cast(ResponseT, adapter.validate_python(data))
 
             return cast(ResponseT, construct_type(type_=cast_to, value=data))
         except pydantic.ValidationError as err:
